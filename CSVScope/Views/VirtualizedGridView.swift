@@ -426,7 +426,7 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
 
     // MARK: - Excel-Style Column Width Dragging
 
-    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if let pan = gestureRecognizer as? UIPanGestureRecognizer {
             let v = pan.velocity(in: headerContentView)
             // Prioritize horizontal dragging on the resize handle
