@@ -6,6 +6,16 @@ on:
   pull_request:
     branches: [ main ]
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "macOS runner label"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-latest
 
 concurrency:
   group: ios-build-${{ github.ref }}
@@ -14,7 +24,7 @@ concurrency:
 jobs:
   build-and-test:
     name: Test CSVScopeCore & Build Unsigned IPA
-    runs-on: macos-latest
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
