@@ -1,0 +1,20 @@
+# Xcode / XcodeGen
+*.xcodeproj
+*.xcworkspace
+build/
+DerivedData/
+*.ipa
+*.xcarchive
+*.dSYM.zip
+*.dSYM
+
+# Swift Package Manager
+.build/
+.swiftpm/
+Packages/CSVScopeCore/.build/
+Packages/CSVScopeCore/.swiftpm/
+
+# macOS
+.DS_Store
+*.swp
+*~

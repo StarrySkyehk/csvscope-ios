@@ -1,0 +1,72 @@
+name: iOS Build & Test
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  core-tests:
+    name: CSVScopeCore Unit Tests
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Swift & Xcode version
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Run CSVScopeCore tests
+        run: swift test --package-path Packages/CSVScopeCore
+
+  build-ipa:
+    name: Build Unsigned IPA
+    runs-on: macos-latest
+    needs: core-tests
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Resolve Swift packages
+        run: xcodebuild -resolvePackageDependencies -project CSVScope.xcodeproj -scheme CSVScope
+
+      - name: Archive unsigned Release build
+        run: |
+          xcodebuild archive \
+            -project CSVScope.xcodeproj \
+            -scheme CSVScope \
+            -destination "generic/platform=iOS" \
+            -configuration Release \
+            -archivePath build/CSVScope.xcarchive \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES
+
+      - name: Package unsigned IPA
+        run: |
+          mkdir -p build/Payload
+          cp -R build/CSVScope.xcarchive/Products/Applications/CSVScope.app build/Payload/
+          cd build
+          zip -r -y CSVScope-unsigned.ipa Payload
+          ls -lh CSVScope-unsigned.ipa
+
+      - name: Upload unsigned IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CSVScope-unsigned-ipa
+          path: build/CSVScope-unsigned.ipa
+          retention-days: 30

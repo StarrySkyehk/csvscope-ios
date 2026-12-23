@@ -1,0 +1,87 @@
+import SwiftUI
+import CSVScopeCore
+
+struct SettingsView: View {
+    @Bindable var session: DocumentSession
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var selectedEncoding: DetectedEncoding = .utf8
+    @State private var selectedDelimiter: CSVDelimiter = .comma
+    @State private var hasHeader = true
+    @State private var cacheSizeText = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if session.descriptor != nil {
+                    Section("解析配置（当前文件）") {
+                        Picker("字符编码", selection: $selectedEncoding) {
+                            ForEach(DetectedEncoding.allCases) { enc in
+                                Text(enc.displayName).tag(enc)
+                            }
+                        }
+
+                        Picker("字段分隔符", selection: $selectedDelimiter) {
+                            ForEach(CSVDelimiter.allCases) { delim in
+                                Text(delim.displayName).tag(delim)
+                            }
+                        }
+
+                        Toggle("首行为表头", isOn: $hasHeader)
+
+                        Button("应用并重新索引") {
+                            session.reloadWithSettings(
+                                encoding: selectedEncoding,
+                                delimiter: selectedDelimiter,
+                                hasHeader: hasHeader
+                            )
+                            dismiss()
+                        }
+                    }
+
+                    Section {
+                        Toggle("高级编辑模式", isOn: $session.isEditModeEnabled)
+                    } header: {
+                        Text("编辑保护")
+                    } footer: {
+                        Text("默认关闭以保持只读安全。开启后可编辑单元格，修改仅写入本地 WAL 增量日志，不会覆盖原始文件。")
+                    }
+                }
+
+                Section {
+                    LabeledContent("索引缓存占用", value: cacheSizeText)
+                    Button("清理全部索引缓存", role: .destructive) {
+                        CacheManager.clearAllCaches()
+                        cacheSizeText = CacheManager.formattedCacheSize()
+                    }
+                } header: {
+                    Text("本地缓存")
+                } footer: {
+                    Text("索引侧车文件（rows.idx、stats.json 等）仅保存在本机 Caches 目录，默认 LRU 配额 500 MB，清理后可随时重建。")
+                }
+
+                Section("隐私与安全") {
+                    Label("100% 本地处理，无网络上传、无统计追踪", systemImage: "hand.raised.shield.fill")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    LabeledContent("版本", value: "0.1.0 (MVP)")
+                }
+            }
+            .navigationTitle("设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .onAppear {
+                if let desc = session.descriptor {
+                    selectedEncoding = desc.encoding
+                    selectedDelimiter = desc.delimiter
+                    hasHeader = desc.hasHeader
+                }
+                cacheSizeText = CacheManager.formattedCacheSize()
+            }
+        }
+    }
+}
