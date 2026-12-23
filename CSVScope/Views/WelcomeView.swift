@@ -68,7 +68,7 @@ struct WelcomeView: View {
 
                 VStack(spacing: 12) {
                     Button {
-                        session.isShowingFileImporter = true
+                        session.presentFilePicker()
                     } label: {
                         Label("从「文件」App 打开 CSV", systemImage: "folder.fill")
                             .frame(maxWidth: 340)

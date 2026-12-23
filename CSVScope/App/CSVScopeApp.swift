@@ -31,7 +31,7 @@ struct CSVScopeApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("打开 CSV 文件…") {
-                    session.isShowingFileImporter = true
+                    session.presentFilePicker()
                 }
                 .keyboardShortcut("o", modifiers: .command)
 

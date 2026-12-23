@@ -24,20 +24,6 @@ struct ContentView: View {
                 }
             }
         }
-        .sheet(isPresented: $session.isShowingFileImporter) {
-            DocumentPickerView(
-                onPick: { url in
-                    session.isShowingFileImporter = false
-                    DispatchQueue.main.async {
-                        session.openFile(url: url)
-                    }
-                },
-                onCancel: {
-                    session.isShowingFileImporter = false
-                }
-            )
-            .ignoresSafeArea()
-        }
         .sheet(isPresented: $session.isShowingFilterSheet) {
             FilterSheetView(session: session)
         }
@@ -121,7 +107,7 @@ struct ContentView: View {
         List {
             Section {
                 Button {
-                    session.isShowingFileImporter = true
+                    session.presentFilePicker()
                 } label: {
                     Label("从「文件」打开…", systemImage: "folder")
                 }
@@ -325,7 +311,7 @@ struct ContentView: View {
                         }
 
                         Button {
-                            session.isShowingFileImporter = true
+                            session.presentFilePicker()
                         } label: {
                             Label("打开其他文件…", systemImage: "folder")
                         }

@@ -166,15 +166,52 @@ public final class DocumentSession {
         }
     }
 
+    public func presentFilePicker() {
+        DocumentPickerPresenter.present(
+            onPick: { [weak self] url in
+                self?.openFile(url: url, isCopiedFromPicker: true)
+            },
+            onCancel: {},
+            onError: { [weak self] message in
+                self?.errorMessage = message
+            }
+        )
+    }
+
     // MARK: - File Open & Lifecycle
 
-    public func openFile(url: URL, encodingOverride: DetectedEncoding? = nil, delimiterOverride: CSVDelimiter? = nil, hasHeader: Bool? = nil) {
+    public func openFile(
+        url: URL,
+        encodingOverride: DetectedEncoding? = nil,
+        delimiterOverride: CSVDelimiter? = nil,
+        hasHeader: Bool? = nil,
+        isCopiedFromPicker: Bool = false
+    ) {
         let shouldStop = url.startAccessingSecurityScopedResource()
-        CrashReporter.shared.recordEvent("Opening file: \(url.lastPathComponent) (securityScoped=\(shouldStop))")
+        CrashReporter.shared.recordEvent("Opening file: \(url.lastPathComponent) (securityScoped=\(shouldStop), copiedFromPicker=\(isCopiedFromPicker))")
+
+        // Guard against accidentally picking a folder
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+            if shouldStop { url.stopAccessingSecurityScopedResource() }
+            self.errorMessage = "所选项目是文件夹，请选择具体的 CSV / TSV 文件。"
+            return
+        }
+
+        // Move/clone picker Inbox copies to a stable local folder so Recent Files keeps working
+        let workingURL: URL
+        if isCopiedFromPicker || url.path.contains("-Inbox/") || url.path.contains("/tmp/") {
+            workingURL = (try? Self.copyToStableInboxIfNeeded(from: url)) ?? url
+        } else {
+            workingURL = url
+        }
+
         closeCurrentDocument()
 
-        if shouldStop {
+        if shouldStop && workingURL == url {
             activeSecurityURL = url
+        } else if shouldStop {
+            url.stopAccessingSecurityScopedResource()
         }
 
         let useHeader = hasHeader ?? true
@@ -182,7 +219,7 @@ public final class DocumentSession {
             let newEngine: CSVSessionEngine
             do {
                 newEngine = try CSVSessionEngine(
-                    url: url,
+                    url: workingURL,
                     encodingOverride: encodingOverride,
                     delimiterOverride: delimiterOverride,
                     hasHeader: useHeader
@@ -190,7 +227,7 @@ public final class DocumentSession {
             } catch {
                 // Fallback for third-party File Providers (WeChat/QQ/OneDrive/iCloud) that block direct POSIX open()
                 CrashReporter.shared.recordError("DirectOpenFallback", error: error)
-                let localCopy = try Self.streamCopyViaCoordinator(from: url)
+                let localCopy = try Self.streamCopyViaCoordinator(from: workingURL)
                 newEngine = try CSVSessionEngine(
                     url: localCopy,
                     encodingOverride: encodingOverride,
@@ -207,7 +244,7 @@ public final class DocumentSession {
             self.canRedo = newEngine.editStore.canRedo
             self.errorMessage = nil
             self.gridRevision += 1
-            saveRecent(url: url, descriptor: newEngine.descriptor)
+            saveRecent(url: newEngine.fileURL, descriptor: newEngine.descriptor)
             CrashReporter.shared.recordEvent("Opened \(newEngine.descriptor.displayName): \(newEngine.descriptor.fileSize) bytes, enc=\(newEngine.descriptor.encoding.rawValue), delim=\(newEngine.descriptor.delimiter.shortName), previewRows=\(newEngine.visibleRowCount)")
 
             if newEngine.descriptor.isIndexComplete {
@@ -219,12 +256,34 @@ public final class DocumentSession {
             }
         } catch {
             CrashReporter.shared.recordError("openFile", error: error)
-            if shouldStop {
-                url.stopAccessingSecurityScopedResource()
+            if let sec = activeSecurityURL {
+                sec.stopAccessingSecurityScopedResource()
                 activeSecurityURL = nil
             }
             self.errorMessage = error.localizedDescription
         }
+    }
+
+    private static func copyToStableInboxIfNeeded(from sourceURL: URL) throws -> URL {
+        let fm = FileManager.default
+        let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? fm.temporaryDirectory
+        let inbox = base.appendingPathComponent("OpenedFiles", isDirectory: true)
+        try fm.createDirectory(at: inbox, withIntermediateDirectories: true)
+
+        let dest = inbox.appendingPathComponent(sourceURL.lastPathComponent)
+        if sourceURL.standardizedFileURL == dest.standardizedFileURL {
+            return dest
+        }
+        if fm.fileExists(atPath: dest.path) {
+            try? fm.removeItem(at: dest)
+        }
+        do {
+            try fm.moveItem(at: sourceURL, to: dest)
+        } catch {
+            try fm.copyItem(at: sourceURL, to: dest)
+        }
+        return dest
     }
 
     private static func streamCopyViaCoordinator(from sourceURL: URL) throws -> URL {
