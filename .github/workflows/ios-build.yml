@@ -7,9 +7,13 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+concurrency:
+  group: ios-build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  core-tests:
-    name: CSVScopeCore Unit Tests
+  build-and-test:
+    name: Test CSVScopeCore & Build Unsigned IPA
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -20,19 +24,8 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Run CSVScopeCore tests
+      - name: Run CSVScopeCore unit tests
         run: swift test --package-path Packages/CSVScopeCore
-
-  build-ipa:
-    name: Build Unsigned IPA
-    runs-on: macos-latest
-    needs: core-tests
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Show Xcode version
-        run: xcodebuild -version
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -53,11 +46,11 @@ jobs:
             -archivePath build/CSVScope.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            AD_HOC_CODE_SIGNING_ALLOWED=YES
+            CODE_SIGN_IDENTITY=""
 
       - name: Package unsigned IPA
         run: |
+          ls -la build/CSVScope.xcarchive/Products/Applications/
           mkdir -p build/Payload
           cp -R build/CSVScope.xcarchive/Products/Applications/CSVScope.app build/Payload/
           cd build
