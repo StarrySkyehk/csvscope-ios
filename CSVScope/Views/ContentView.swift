@@ -176,36 +176,55 @@ struct ContentView: View {
                 statusBanner(desc: desc)
 
                 HStack(spacing: 0) {
-                    VirtualizedGridView(
-                        session: session,
-                        engine: session.engine,
-                        headers: desc.headers,
-                        totalRows: session.visibleRowCount,
-                        revision: session.gridRevision,
-                        activeSort: session.activeSort,
-                        highlightedRawRow: session.highlightedRawRow,
-                        highlightedColumn: session.highlightedColumn,
-                        searchHighlightText: session.searchQuery.mode == .literal ? session.searchQuery.text : "",
-                        searchCaseSensitive: session.searchQuery.caseSensitive,
-                        rowHeight: CGFloat(session.rowHeight),
-                        defaultColumnWidth: CGFloat(session.defaultColumnWidth),
-                        customColumnWidths: session.columnWidths,
-                        columnWidthsRevision: session.columnWidthsRevision,
-                        onColumnWidthChanged: { col, newWidth in
-                            session.setColumnWidth(col, width: newWidth)
-                        },
-                        scrollToRow: session.pendingScrollToRow,
-                        onScrolledToRow: {
-                            session.pendingScrollToRow = nil
-                        },
-                        onCellTap: { displayRow, col in
-                            session.selectCell(displayRow: displayRow, columnIndex: col)
-                        },
-                        onColumnHeaderTap: { col in
-                            columnActionIndex = col
-                            showColumnActionDialog = true
+                    ZStack {
+                        VirtualizedGridView(
+                            session: session,
+                            engine: session.engine,
+                            headers: desc.headers,
+                            totalRows: session.visibleRowCount,
+                            revision: session.gridRevision,
+                            activeSort: session.activeSort,
+                            highlightedRawRow: session.highlightedRawRow,
+                            highlightedColumn: session.highlightedColumn,
+                            searchHighlightText: session.searchQuery.mode == .literal ? session.searchQuery.text : "",
+                            searchCaseSensitive: session.searchQuery.caseSensitive,
+                            rowHeight: CGFloat(session.rowHeight),
+                            defaultColumnWidth: CGFloat(session.defaultColumnWidth),
+                            customColumnWidths: session.columnWidths,
+                            columnWidthsRevision: session.columnWidthsRevision,
+                            onColumnWidthChanged: { col, newWidth in
+                                session.setColumnWidth(col, width: newWidth)
+                            },
+                            scrollToRow: session.pendingScrollToRow,
+                            onScrolledToRow: {
+                                session.pendingScrollToRow = nil
+                            },
+                            onCellTap: { displayRow, col in
+                                session.selectCell(displayRow: displayRow, columnIndex: col)
+                            },
+                            onColumnHeaderTap: { col in
+                                columnActionIndex = col
+                                showColumnActionDialog = true
+                            }
+                        )
+
+                        if session.visibleRowCount == 0 && session.activeFilterCount > 0 && !session.isFiltering {
+                            VStack(spacing: 12) {
+                                Image(systemName: "line.3.horizontal.decrease.circle")
+                                    .font(.largeTitle)
+                                    .foregroundStyle(.secondary)
+                                Text("当前筛选没有匹配行")
+                                    .font(.headline)
+                                Button("清除筛选条件") {
+                                    session.clearFilters()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                            }
+                            .padding(24)
+                            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
                         }
-                    )
+                    }
 
                     if sizeClass == .regular && session.isShowingStatsInspector {
                         Divider()
@@ -383,6 +402,24 @@ struct ContentView: View {
                 } else if session.isFiltering {
                     Text("筛选中…")
                         .foregroundStyle(Color.accentColor)
+                }
+
+                if session.activeFilterCount > 0 {
+                    Button {
+                        session.clearFilters()
+                    } label: {
+                        Label("筛选 \(session.activeFilterCount) 项 ×", systemImage: "line.3.horizontal.decrease.circle.fill")
+                    }
+                    .foregroundStyle(Color.accentColor)
+                }
+
+                if let sort = session.activeSort {
+                    Button {
+                        session.clearSort()
+                    } label: {
+                        Text("\(sort.ascending ? "▲" : "▼") 排序 ×")
+                    }
+                    .foregroundStyle(Color.accentColor)
                 }
 
                 Spacer()

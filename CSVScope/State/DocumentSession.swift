@@ -688,6 +688,8 @@ public final class DocumentSession {
 
     public func applyFilters(_ conditions: [FilterCondition]) {
         filterCancel?.cancel()
+        sortCancel?.cancel()
+        isSorting = false
         filterConditions = conditions
         guard let engine, let rowIndex = engine.rowIndex else { return }
 
@@ -697,6 +699,7 @@ public final class DocumentSession {
             activeFilterCount = 0
             activeSort = nil
             visibleRowCount = engine.visibleRowCount
+            pendingScrollToRow = 0
             gridRevision += 1
             return
         }
@@ -732,6 +735,7 @@ public final class DocumentSession {
                     self.isFiltering = false
                     self.pendingScrollToRow = 0
                     self.gridRevision += 1
+                    CrashReporter.shared.recordEvent("Filter applied: \(active.count) condition(s), matched \(proj.count) rows")
                 }
             } catch CSVScopeError.cancelled {
                 // Ignored
@@ -779,6 +783,7 @@ public final class DocumentSession {
                     columnIndex: columnIndex,
                     reader: engine.reader,
                     rowIndex: rowIndex,
+                    sourceProjection: sourceFilter,
                     encoding: encoding,
                     delimiter: delimiter
                 )

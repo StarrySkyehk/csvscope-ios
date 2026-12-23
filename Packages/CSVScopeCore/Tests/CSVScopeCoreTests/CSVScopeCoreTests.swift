@@ -185,4 +185,114 @@ final class CSVScopeCoreTests: XCTestCase {
         XCTAssertTrue(exportedText.contains("\"Bobby, Jr.\""))
         XCTAssertTrue(exportedText.contains("1,Alice,10"))
     }
+
+    func testDescendingSortKeepsEmptyValuesLastAndHandlesNaN() throws {
+        let csv = """
+        id,val
+        1,
+        2,10
+        3,NaN
+        4,500
+        5,
+        6,25
+        7,inf
+        8,100
+        """
+        let url = tempDir.appendingPathComponent("sparse_sort.csv")
+        try csv.data(using: .utf8)!.write(to: url)
+
+        let engine = try CSVSessionEngine(url: url)
+        defer { engine.close() }
+        let idx = try engine.buildFullIndex()
+
+        let sortURL = tempDir.appendingPathComponent("desc_order.idx")
+        try ExternalSortEngine.sort(
+            spec: SortSpec(columnIndex: 1, ascending: false, inferredType: .number),
+            reader: engine.reader,
+            rowIndex: idx,
+            sourceProjection: nil,
+            encoding: .utf8,
+            delimiter: .comma,
+            outputURL: sortURL,
+            tempDirectory: tempDir
+        )
+        let proj = try RowProjectionStore(fileURL: sortURL)
+        defer { proj.close() }
+        engine.setSortProjection(proj)
+
+        let values = (0..<8).map { engine.row(atDisplayIndex: UInt64($0))[1] }
+        // Empty rows MUST stay at the bottom even in descending sort
+        XCTAssertEqual(values[6], "")
+        XCTAssertEqual(values[7], "")
+        // Valid finite numbers appear in strict descending order
+        let numericValues = values.compactMap { v -> Double? in
+            guard let d = Double(v), d.isFinite else { return nil }
+            return d
+        }
+        XCTAssertEqual(numericValues, [500, 100, 25, 10])
+    }
+
+    func testFilterCombinedWithDescendingSortMultiRun() throws {
+        var lines = ["id,group,score"]
+        for i in 1...120 {
+            let group = (i % 2 == 0) ? "A" : "B"
+            let score = (i % 10 == 0) ? "" : "\(i * 3)"
+            lines.append("\(i),\(group),\(score)")
+        }
+        let url = tempDir.appendingPathComponent("filter_sort.csv")
+        try lines.joined(separator: "\n").data(using: .utf8)!.write(to: url)
+
+        let engine = try CSVSessionEngine(url: url)
+        defer { engine.close() }
+        let idx = try engine.buildFullIndex()
+
+        let filterURL = tempDir.appendingPathComponent("filter.idx")
+        let matchCount = try FilterEngine.apply(
+            conditions: [FilterCondition(columnIndex: 1, op: .equals, value: "A")],
+            reader: engine.reader,
+            rowIndex: idx,
+            encoding: .utf8,
+            delimiter: .comma,
+            outputURL: filterURL
+        )
+        XCTAssertEqual(matchCount, 60)
+
+        let filterProj = try RowProjectionStore(fileURL: filterURL)
+        defer { filterProj.close() }
+        engine.setFilterProjection(filterProj)
+
+        let sortURL = tempDir.appendingPathComponent("order.idx")
+        let inferred = try ExternalSortEngine.inferColumnType(
+            columnIndex: 2,
+            reader: engine.reader,
+            rowIndex: idx,
+            sourceProjection: filterProj,
+            encoding: .utf8,
+            delimiter: .comma
+        )
+        XCTAssertEqual(inferred, .number)
+
+        // Force multi-run k-way merge (60 / 15 = 4 runs)
+        try ExternalSortEngine.sort(
+            spec: SortSpec(columnIndex: 2, ascending: false, inferredType: inferred),
+            reader: engine.reader,
+            rowIndex: idx,
+            sourceProjection: filterProj,
+            encoding: .utf8,
+            delimiter: .comma,
+            outputURL: sortURL,
+            tempDirectory: tempDir,
+            runRowLimit: 15
+        )
+        let sortProj = try RowProjectionStore(fileURL: sortURL)
+        defer { sortProj.close() }
+        engine.setSortProjection(sortProj)
+
+        XCTAssertEqual(sortProj.count, 60)
+        // Highest non-empty even score: 118 * 3 = 354 (120 is empty!)
+        XCTAssertEqual(engine.row(atDisplayIndex: 0)[2], "354")
+        XCTAssertEqual(engine.row(atDisplayIndex: 1)[2], "348")
+        // Empty rows pushed to the very end
+        XCTAssertEqual(engine.row(atDisplayIndex: 59)[2], "")
+    }
 }

@@ -208,13 +208,13 @@ public enum FilterEngine {
                                 ? value != cc.condition.value
                                 : value.lowercased() != cc.loweredValue
                         case .greaterThan:
-                            if let threshold = cc.numericValue, let n = Double(value.trimmingCharacters(in: .whitespaces)) {
+                            if let threshold = cc.numericValue, let n = Double(value.trimmingCharacters(in: .whitespacesAndNewlines)), n.isFinite {
                                 matched = n > threshold
                             } else {
                                 matched = value.localizedStandardCompare(cc.condition.value) == .orderedDescending
                             }
                         case .lessThan:
-                            if let threshold = cc.numericValue, let n = Double(value.trimmingCharacters(in: .whitespaces)) {
+                            if let threshold = cc.numericValue, let n = Double(value.trimmingCharacters(in: .whitespacesAndNewlines)), n.isFinite {
                                 matched = n < threshold
                             } else {
                                 matched = value.localizedStandardCompare(cc.condition.value) == .orderedAscending

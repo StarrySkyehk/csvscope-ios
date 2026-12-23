@@ -155,7 +155,7 @@ struct SettingsView: View {
                     Label("100% 本地处理，无网络上传、无统计追踪", systemImage: "hand.raised.shield.fill")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    LabeledContent("版本", value: "0.1.4 (MVP)")
+                    LabeledContent("版本", value: "0.1.5 (MVP)")
                 }
             }
             .navigationTitle("设置")

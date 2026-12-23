@@ -7,7 +7,8 @@ import CSVScopeCore
 /// Key capabilities:
 /// - Only instantiates visible cells + small overscan buffer (~60–120 lightweight views)
 /// - Frozen header row and frozen row-number gutter synchronized with zero lag
-/// - Virtual scroll coordinate mapping when logical height exceeds 8,000,000 pt
+/// - **True 1:1 finger tracking for 1M–100M row files** using sliding virtual-origin rebasing
+///   (zero `scrollScale` speed distortion!), plus a right-edge fast-scroll thumb to jump anywhere
 /// - Dynamic row height (24–72 pt) preserving the currently viewed row
 /// - Excel-style direct interactive column width dragging on every column header border,
 ///   with live vertical guide line, width indicator pill, haptics, and double-tap auto-fit
@@ -80,7 +81,14 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
     private var defaultColWidth: CGFloat = 148
     private let minColWidth: CGFloat = 56
     private let maxColWidth: CGFloat = 600
-    private let maxPhysicalScrollHeight: CGFloat = 8_000_000
+
+    // 1:1 Virtual scrolling window (never compresses finger movement!)
+    // Files larger than `virtualWindowHeight` slide `virtualOriginY` transparently.
+    private let virtualWindowHeight: Double = 4_000_000
+    private let rebaseLowThreshold: Double = 1_000_000
+    private let rebaseHighThreshold: Double = 3_000_000
+    private var virtualOriginY: Double = 0
+    private var isRebasingScroll = false
 
     private let scrollView = UIScrollView()
     private let contentHost = UIView()
@@ -92,6 +100,11 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
     private let scrubberPill = UILabel()
     private let resizeGuideLine = UIView()
     private let resizeWidthPill = UILabel()
+
+    // Right-edge fast-scroll thumb (shown only for huge files using virtual window)
+    private let fastTrackView = UIView()
+    private let fastThumbView = UIView()
+    private var isDraggingFastThumb = false
 
     private var engine: CSVSessionEngine?
     private var headers: [String] = []
@@ -118,18 +131,16 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
     private var gutterLabels: [UInt64: UILabel] = [:]
     private var hidePillWorkItem: DispatchWorkItem?
 
-    private var totalLogicalHeight: CGFloat {
-        CGFloat(totalRows) * rowHeight
+    private var totalLogicalHeight: Double {
+        Double(totalRows) * Double(rowHeight)
     }
 
-    private var scrollScale: CGFloat {
-        let logical = totalLogicalHeight
-        guard logical > maxPhysicalScrollHeight, maxPhysicalScrollHeight > 0 else { return 1.0 }
-        return logical / maxPhysicalScrollHeight
+    private var usesVirtualWindow: Bool {
+        totalLogicalHeight > virtualWindowHeight
     }
 
     private var physicalContentHeight: CGFloat {
-        min(totalLogicalHeight, maxPhysicalScrollHeight)
+        CGFloat(min(totalLogicalHeight, virtualWindowHeight))
     }
 
     private var totalContentWidth: CGFloat {
@@ -176,6 +187,18 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
         cornerView.layer.borderWidth = 0.5
         addSubview(cornerView)
 
+        // Interactive right-edge fast-scroll thumb for multi-hundred-thousand / million-row files
+        fastTrackView.backgroundColor = .clear
+        fastTrackView.isHidden = true
+        let fastPan = UIPanGestureRecognizer(target: self, action: #selector(handleFastThumbPan(_:)))
+        fastTrackView.addGestureRecognizer(fastPan)
+        addSubview(fastTrackView)
+
+        fastThumbView.backgroundColor = UIColor.label.withAlphaComponent(0.32)
+        fastThumbView.layer.cornerRadius = 4
+        fastThumbView.isUserInteractionEnabled = false
+        fastTrackView.addSubview(fastThumbView)
+
         resizeGuideLine.backgroundColor = .tintColor
         resizeGuideLine.isHidden = true
         resizeGuideLine.isUserInteractionEnabled = false
@@ -220,6 +243,9 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
         for handle in resizeHandles.values {
             handle.refreshAppearance(isDragging: handle.columnIndex == activeResizeColumn)
         }
+        fastThumbView.backgroundColor = isDraggingFastThumb
+            ? UIColor.tintColor
+            : UIColor.label.withAlphaComponent(0.32)
         scrubberPill.backgroundColor = UIColor.label.withAlphaComponent(0.78)
         scrubberPill.textColor = .systemBackground
     }
@@ -234,8 +260,11 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
         gutterClipView.frame = CGRect(x: 0, y: headerHeight, width: rowGutterWidth, height: max(0, h - headerHeight))
         scrollView.frame = CGRect(x: rowGutterWidth, y: headerHeight, width: max(0, w - rowGutterWidth), height: max(0, h - headerHeight))
 
+        fastTrackView.frame = CGRect(x: max(0, w - 26), y: headerHeight + 4, width: 24, height: max(0, h - headerHeight - 8))
+
         updateContentSize()
         renderVisibleArea()
+        updateFastThumbPosition()
     }
 
     func configure(
@@ -262,9 +291,8 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
 
         var anchorRow: UInt64?
         if heightChanged && self.totalRows > 0 {
-            let oldScale = scrollScale.isFinite && scrollScale > 0 ? scrollScale : 1.0
-            let oldLogicalY = max(0, scrollView.contentOffset.y) * oldScale
-            let rawAnchor = floor(oldLogicalY / max(1, self.rowHeight))
+            let oldLogicalY = max(0, virtualOriginY + Double(scrollView.contentOffset.y))
+            let rawAnchor = floor(oldLogicalY / max(1, Double(self.rowHeight)))
             if rawAnchor.isFinite {
                 anchorRow = min(self.totalRows - 1, UInt64(max(0, rawAnchor)))
             }
@@ -293,16 +321,14 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
         self.rowHeight = clampedHeight
         self.defaultColWidth = clampedDefaultColW
 
-        // Only overwrite columnWidths from external state when not actively dragging
-        if colWidthsChanged && activeResizeColumn == nil {
-            self.columnWidths = headers.indices.map { col in
-                if let custom = customColumnWidths[col] {
-                    return max(minColWidth, min(maxColWidth, CGFloat(custom)))
-                }
-                return clampedDefaultColW
-            }
-            rebuildColumnOffsets()
-        } else if columnOffsets.count != headers.count + 1 {
+        if !usesVirtualWindow {
+            virtualOriginY = 0
+        } else {
+            let maxOrigin = max(0, totalLogicalHeight - virtualWindowHeight)
+            virtualOriginY = max(0, min(maxOrigin, virtualOriginY))
+        }
+
+        if (colWidthsChanged && activeResizeColumn == nil) || columnOffsets.count != headers.count + 1 {
             self.columnWidths = headers.indices.map { col in
                 if let custom = customColumnWidths[col] {
                     return max(minColWidth, min(maxColWidth, CGFloat(custom)))
@@ -314,10 +340,7 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
 
         updateContentSize()
         if let anchor = anchorRow, totalRows > 0 {
-            let newScale = scrollScale.isFinite && scrollScale > 0 ? scrollScale : 1.0
-            let targetY = (CGFloat(min(anchor, totalRows - 1)) * clampedHeight) / newScale
-            let maxOffset = max(0, scrollView.contentSize.height - scrollView.bounds.height)
-            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: min(maxOffset, max(0, targetY))), animated: false)
+            jumpToExactLogicalY(Double(min(anchor, totalRows - 1)) * Double(clampedHeight))
         }
         if needsHeaderRebuild {
             rebuildHeaders()
@@ -326,6 +349,7 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
         }
         if dataChanged || needsHeaderRebuild {
             renderVisibleArea(forceReload: true)
+            updateFastThumbPosition()
         }
     }
 
@@ -340,20 +364,69 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
         }
     }
 
+    /// Instantly positions both `virtualOriginY` and `scrollView.contentOffset.y` to `targetLogicalY`
+    /// while preserving 1:1 finger tracking and native top/bottom bounce.
+    private func jumpToExactLogicalY(_ targetLogicalY: Double) {
+        let visibleH = max(1, Double(scrollView.bounds.height))
+        let maxLogicalY = max(0, totalLogicalHeight - visibleH)
+        let clampedY = max(0, min(maxLogicalY, targetLogicalY))
+
+        isRebasingScroll = true
+        defer { isRebasingScroll = false }
+
+        if !usesVirtualWindow {
+            virtualOriginY = 0
+            scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: CGFloat(clampedY))
+        } else {
+            let maxOrigin = max(0, totalLogicalHeight - virtualWindowHeight)
+            let desiredOrigin = clampedY - virtualWindowHeight * 0.5
+            virtualOriginY = max(0, min(maxOrigin, desiredOrigin))
+            let physicalY = clampedY - virtualOriginY
+            scrollView.contentOffset = CGPoint(x: scrollView.contentOffset.x, y: CGFloat(physicalY))
+        }
+    }
+
     func scrollToLogicalRow(_ row: UInt64) {
         guard totalRows > 0 else { return }
         let clampedRow = min(row, totalRows - 1)
-        let logicalY = CGFloat(clampedRow) * rowHeight
-        let targetPhysicalY = logicalY / scrollScale
-        let maxOffset = max(0, scrollView.contentSize.height - scrollView.bounds.height)
-        let centered = max(0, min(maxOffset, targetPhysicalY - scrollView.bounds.height * 0.35))
-        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: centered), animated: false)
+        let targetY = Double(clampedRow) * Double(rowHeight) - Double(scrollView.bounds.height) * 0.35
+        jumpToExactLogicalY(targetY)
         renderVisibleArea(forceReload: true)
+        updateFastThumbPosition()
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        if isRebasingScroll { return }
+        maybeRebaseVirtualWindow()
         renderVisibleArea()
+        updateFastThumbPosition()
         showScrubberIndicator()
+    }
+
+    /// Transparently shifts `virtualOriginY` when approaching the edges of our 4M pt physical window,
+    /// keeping finger movement EXACTLY 1:1 for arbitrarily large (1M–100M row) files.
+    private func maybeRebaseVirtualWindow() {
+        guard usesVirtualWindow else { return }
+        let physY = Double(scrollView.contentOffset.y)
+        let maxOrigin = max(0, totalLogicalHeight - virtualWindowHeight)
+
+        var shift: Double = 0
+        if physY < rebaseLowThreshold && virtualOriginY > 0 {
+            let targetOrigin = max(0, virtualOriginY - (virtualWindowHeight * 0.5 - physY))
+            shift = targetOrigin - virtualOriginY // negative
+        } else if physY > rebaseHighThreshold && virtualOriginY < maxOrigin {
+            let targetOrigin = min(maxOrigin, virtualOriginY + (physY - virtualWindowHeight * 0.5))
+            shift = targetOrigin - virtualOriginY // positive
+        }
+
+        if abs(shift) > 1 {
+            isRebasingScroll = true
+            virtualOriginY += shift
+            // Direct contentOffset assignment preserves active pan/gesture tracking cleanly
+            let newOffset = CGPoint(x: scrollView.contentOffset.x, y: CGFloat(physY - shift))
+            scrollView.contentOffset = newOffset
+            isRebasingScroll = false
+        }
     }
 
     private func updateContentSize() {
@@ -362,7 +435,54 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
         contentHost.frame = CGRect(origin: .zero, size: size)
         headerContentView.frame = CGRect(x: -scrollView.contentOffset.x, y: 0, width: totalContentWidth, height: headerHeight)
         gutterContentView.frame = CGRect(x: 0, y: 0, width: rowGutterWidth, height: max(scrollView.bounds.height, physicalContentHeight))
+
+        let showFastThumb = usesVirtualWindow && bounds.height > headerHeight + 80
+        fastTrackView.isHidden = !showFastThumb
+        scrollView.showsVerticalScrollIndicator = !showFastThumb
     }
+
+    private func updateFastThumbPosition() {
+        guard !fastTrackView.isHidden, totalRows > 0 else { return }
+        let trackH = fastTrackView.bounds.height
+        let thumbH: CGFloat = 46
+        guard trackH > thumbH else { return }
+
+        let visibleH = max(1, Double(scrollView.bounds.height))
+        let maxLogicalY = max(1, totalLogicalHeight - visibleH)
+        let currentLogicalY = max(0, min(maxLogicalY, virtualOriginY + Double(scrollView.contentOffset.y)))
+        let progress = CGFloat(currentLogicalY / maxLogicalY)
+        let thumbY = progress * (trackH - thumbH)
+        fastThumbView.frame = CGRect(x: fastTrackView.bounds.width - 10, y: thumbY, width: 7, height: thumbH)
+    }
+
+    @objc private func handleFastThumbPan(_ gesture: UIPanGestureRecognizer) {
+        let trackH = fastTrackView.bounds.height
+        let thumbH: CGFloat = 46
+        guard trackH > thumbH, totalRows > 0 else { return }
+
+        switch gesture.state {
+        case .began:
+            isDraggingFastThumb = true
+            hapticGenerator.impactOccurred()
+            fastThumbView.backgroundColor = .tintColor
+        case .changed:
+            let y = gesture.location(in: fastTrackView).y
+            let progress = max(0, min(1, Double((y - thumbH / 2) / (trackH - thumbH))))
+            let visibleH = max(1, Double(scrollView.bounds.height))
+            let maxLogicalY = max(0, totalLogicalHeight - visibleH)
+            jumpToExactLogicalY(progress * maxLogicalY)
+            renderVisibleArea(forceReload: true)
+            updateFastThumbPosition()
+            showScrubberIndicator()
+        case .ended, .cancelled, .failed:
+            isDraggingFastThumb = false
+            fastThumbView.backgroundColor = UIColor.label.withAlphaComponent(0.32)
+        default:
+            break
+        }
+    }
+
+    // MARK: - Headers & Excel-Style Column Width Dragging
 
     private func rebuildHeaders() {
         headerButtons.values.forEach { $0.removeFromSuperview() }
@@ -395,7 +515,6 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
             headerContentView.addSubview(btn)
             headerButtons[col] = btn
 
-            // Excel-style drag handle centered on the column's right border (28 pt touch target)
             let handle = ColumnResizeHandle(columnIndex: col)
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handleColumnResizePan(_:)))
             pan.delegate = self
@@ -424,12 +543,9 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
         }
     }
 
-    // MARK: - Excel-Style Column Width Dragging
-
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if let pan = gestureRecognizer as? UIPanGestureRecognizer {
             let v = pan.velocity(in: headerContentView)
-            // Prioritize horizontal dragging on the resize handle
             return abs(v.x) >= abs(v.y) * 0.6
         }
         return true
@@ -497,8 +613,7 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
         let cellFont = UIFont.systemFont(ofSize: fontSize)
 
         var maxMeasured = (headers[col] as NSString).size(withAttributes: [.font: headerFont]).width + 36
-        for (key, cell) in cellPool where cell.columnIndex == col {
-            _ = key
+        for cell in cellPool.values where cell.columnIndex == col {
             if let text = cell.lastText {
                 let w = (text as NSString).size(withAttributes: [.font: cellFont]).width + 24
                 if w > maxMeasured { maxMeasured = w }
@@ -528,7 +643,7 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
         resizeWidthPill.frame = CGRect(x: clampedX, y: headerHeight + 8, width: pillW, height: pillH)
     }
 
-    // MARK: - Virtualized Grid Rendering
+    // MARK: - Virtualized Grid Rendering (True 1:1 Logical ↔ Screen Coordinates)
 
     private func renderVisibleArea(forceReload: Bool = false) {
         guard bounds.width > 0, bounds.height > 0,
@@ -545,20 +660,20 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
             return
         }
 
-        // Convert physical scroll Y to logical row range (strictly guarded against bounce/underflow/NaN)
-        let scale = scrollScale.isFinite && scrollScale > 0 ? scrollScale : 1.0
-        let rawOffsetY = offset.y.isFinite ? offset.y : 0
-        let logicalTopY = rawOffsetY * scale
+        // Exact 1:1 logical Y (no scale compression!)
+        let rawOffsetY = offset.y.isFinite ? Double(offset.y) : 0
+        let logicalTopY = virtualOriginY + rawOffsetY
         let clampedLogicalTopY = max(0, logicalTopY)
-        let visibleHeight = max(1, scrollView.bounds.height)
+        let visibleHeight = max(1, Double(scrollView.bounds.height))
+        let rowH = Double(rowHeight)
 
         let maxRowIndex = totalRows - 1
-        let computedFirst = floor(clampedLogicalTopY / rowHeight)
+        let computedFirst = floor(clampedLogicalTopY / rowH)
         let safeFirstDouble = computedFirst.isFinite ? max(0, min(Double(maxRowIndex), computedFirst)) : 0
         let firstVisibleRow = UInt64(safeFirstDouble)
         let overscanRows: UInt64 = 3
         let startRow = firstVisibleRow > overscanRows ? firstVisibleRow - overscanRows : 0
-        let visibleRowSpan = UInt64(max(1, ceil(visibleHeight / rowHeight))) + overscanRows * 2 + 1
+        let visibleRowSpan = UInt64(max(1, ceil(visibleHeight / rowH))) + overscanRows * 2 + 1
         let endRow = min(totalRows, startRow + visibleRowSpan)
         guard startRow < endRow else { return }
 
@@ -585,12 +700,12 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
         }
         lastCol = max(firstCol, min(maxCol, lastCol))
 
-        // Reconcile gutter labels using signed CGFloat math (prevents UInt64 underflow!)
+        // Reconcile gutter labels
         var activeGutterKeys = Set<UInt64>()
         let separatorColor = UIColor.separator.cgColor
         for row in startRow..<endRow {
             activeGutterKeys.insert(row)
-            let localY = CGFloat(row) * rowHeight - logicalTopY
+            let localY = CGFloat(Double(row) * rowH - logicalTopY)
             let label: UILabel
             if let existing = gutterLabels[row] {
                 label = existing
@@ -616,19 +731,13 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
             gutterLabels.removeValue(forKey: row)
         }
 
-        // Reconcile visible cells
+        // Reconcile visible cells using exact physical position inside virtual window
         var activeCellKeys = Set<String>()
         for row in startRow..<endRow {
             let fields = engine.row(atDisplayIndex: row, maxDisplayChars: 160)
             let rawRow = engine.rawRowIndex(forDisplayRow: row)
             let isRowHit = (rawRow == highlightedRawRow)
-            let rowY: CGFloat
-            if scale == 1.0 {
-                rowY = CGFloat(row) * rowHeight
-            } else {
-                let screenY = CGFloat(row) * rowHeight - logicalTopY
-                rowY = rawOffsetY + screenY
-            }
+            let rowY = CGFloat(Double(row) * rowH - virtualOriginY)
 
             for col in firstCol...lastCol {
                 let key = "\(row):\(col)"
@@ -678,14 +787,14 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate, UIGestureRecogni
 
     private func showScrubberIndicator() {
         guard totalRows > 0 else { return }
-        let scale = scrollScale.isFinite && scrollScale > 0 ? scrollScale : 1.0
-        let logicalY = max(0, scrollView.contentOffset.y) * scale
-        let computed = logicalY.isFinite ? max(0, floor(logicalY / rowHeight)) : 0
+        let logicalY = max(0, virtualOriginY + Double(scrollView.contentOffset.y))
+        let computed = logicalY.isFinite ? max(0, floor(logicalY / max(1, Double(rowHeight)))) : 0
         let currentRow = min(totalRows, UInt64(min(Double(totalRows - 1), computed)) + 1)
         scrubberPill.text = "  \(currentRow.formatted()) / \(totalRows.formatted())  "
         scrubberPill.sizeToFit()
         let pillW = max(92, scrubberPill.bounds.width + 8)
-        scrubberPill.frame = CGRect(x: bounds.width - pillW - 14, y: headerHeight + 10, width: pillW, height: 24)
+        let trailingOffset: CGFloat = fastTrackView.isHidden ? 14 : 34
+        scrubberPill.frame = CGRect(x: bounds.width - pillW - trailingOffset, y: headerHeight + 10, width: pillW, height: 24)
         scrubberPill.alpha = 1
 
         hidePillWorkItem?.cancel()
