@@ -188,6 +188,12 @@ struct ContentView: View {
                         searchHighlightText: session.searchQuery.mode == .literal ? session.searchQuery.text : "",
                         searchCaseSensitive: session.searchQuery.caseSensitive,
                         rowHeight: CGFloat(session.rowHeight),
+                        defaultColumnWidth: CGFloat(session.defaultColumnWidth),
+                        customColumnWidths: session.columnWidths,
+                        columnWidthsRevision: session.columnWidthsRevision,
+                        onColumnWidthChanged: { col, newWidth in
+                            session.setColumnWidth(col, width: newWidth)
+                        },
                         scrollToRow: session.pendingScrollToRow,
                         onScrolledToRow: {
                             session.pendingScrollToRow = nil
@@ -280,6 +286,14 @@ struct ContentView: View {
                             }
                         } label: {
                             Label("行间距 (\(Int(session.rowHeight))pt)", systemImage: "arrow.up.and.down.text.horizontal")
+                        }
+
+                        if !session.columnWidths.isEmpty {
+                            Button {
+                                session.resetColumnWidths()
+                            } label: {
+                                Label("重置全部列宽", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                            }
                         }
 
                         Button {

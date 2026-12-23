@@ -54,9 +54,29 @@ struct SettingsView: View {
                     }
                     .padding(.vertical, 2)
                 } header: {
-                    Text("表格行间距")
+                    Text("表格行间距与列宽")
                 } footer: {
-                    Text("支持 24–72 pt 实时调节，切换时自动保持当前浏览行位置不变。")
+                    Text("行高支持 24–72 pt 调节；竖向列宽可直接拖动表头右侧竖线自由调整（双击竖线自动适配内容宽度），调整结果按文件自动记住。")
+                }
+
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("默认列宽")
+                            Spacer()
+                            Text("\(Int(session.defaultColumnWidth)) pt")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $session.defaultColumnWidth, in: 64...400, step: 4)
+                    }
+                    .padding(.vertical, 2)
+
+                    if session.descriptor != nil && !session.columnWidths.isEmpty {
+                        Button("重置当前文件自定义列宽", role: .destructive) {
+                            session.resetColumnWidths()
+                        }
+                    }
                 }
 
                 if session.descriptor != nil {
@@ -135,7 +155,7 @@ struct SettingsView: View {
                     Label("100% 本地处理，无网络上传、无统计追踪", systemImage: "hand.raised.shield.fill")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    LabeledContent("版本", value: "0.1.3 (MVP)")
+                    LabeledContent("版本", value: "0.1.4 (MVP)")
                 }
             }
             .navigationTitle("设置")

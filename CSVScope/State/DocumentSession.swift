@@ -94,8 +94,9 @@ public final class DocumentSession {
     private static let recentsKey = "csvscope.recentFiles.v1"
     private static let appearanceKey = "csvscope.appearanceMode.v1"
     private static let rowHeightKey = "csvscope.rowHeight.v1"
+    private static let defaultColWidthKey = "csvscope.defaultColWidth.v1"
 
-    // Appearance (Dark Mode toggle & Row Spacing)
+    // Appearance (Dark Mode toggle, Row Spacing & Column Widths)
     public var appearanceMode: AppAppearanceMode = .system {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceKey)
@@ -114,6 +115,21 @@ public final class DocumentSession {
             gridRevision += 1
         }
     }
+
+    public var defaultColumnWidth: Double = 148 {
+        didSet {
+            let clamped = max(64, min(400, defaultColumnWidth))
+            if clamped != defaultColumnWidth {
+                defaultColumnWidth = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: Self.defaultColWidthKey)
+            gridRevision += 1
+        }
+    }
+
+    public private(set) var columnWidths: [Int: Double] = [:]
+    public private(set) var columnWidthsRevision: Int = 0
 
     // Document state
     public private(set) var engine: CSVSessionEngine?
@@ -189,7 +205,46 @@ public final class DocumentSession {
         if savedRowHeight >= 24 && savedRowHeight <= 72 {
             self.rowHeight = savedRowHeight
         }
+        let savedColWidth = UserDefaults.standard.double(forKey: Self.defaultColWidthKey)
+        if savedColWidth >= 64 && savedColWidth <= 400 {
+            self.defaultColumnWidth = savedColWidth
+        }
         loadRecents()
+    }
+
+    private func columnWidthsStorageKey(for docID: String) -> String {
+        "csvscope.colWidths.\(docID)"
+    }
+
+    private func loadColumnWidths(for docID: String) {
+        let key = columnWidthsStorageKey(for: docID)
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let dict = try? JSONDecoder().decode([Int: Double].self, from: data) else {
+            columnWidths = [:]
+            columnWidthsRevision += 1
+            return
+        }
+        columnWidths = dict
+        columnWidthsRevision += 1
+    }
+
+    public func setColumnWidth(_ columnIndex: Int, width: Double) {
+        let clamped = max(56, min(600, width))
+        columnWidths[columnIndex] = clamped
+        if let docID = descriptor?.id,
+           let data = try? JSONEncoder().encode(columnWidths) {
+            UserDefaults.standard.set(data, forKey: columnWidthsStorageKey(for: docID))
+        }
+        columnWidthsRevision += 1
+    }
+
+    public func resetColumnWidths() {
+        columnWidths = [:]
+        if let docID = descriptor?.id {
+            UserDefaults.standard.removeObject(forKey: columnWidthsStorageKey(for: docID))
+        }
+        columnWidthsRevision += 1
+        gridRevision += 1
     }
 
     public func toggleDarkMode() {
@@ -274,6 +329,7 @@ public final class DocumentSession {
             self.descriptor = newEngine.descriptor
             self.visibleRowCount = newEngine.visibleRowCount
             self.columnStatsCache = newEngine.loadCachedStats()
+            self.loadColumnWidths(for: newEngine.descriptor.id)
             self.editCount = newEngine.editStore.editCount
             self.canUndo = newEngine.editStore.canUndo
             self.canRedo = newEngine.editStore.canRedo
