@@ -27,6 +27,38 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                 }
 
+                Section {
+                    Picker("预设档位", selection: Binding(
+                        get: {
+                            RowSpacingPreset.allCases.min(by: { abs($0.rawValue - session.rowHeight) < abs($1.rawValue - session.rowHeight) }) ?? .standard
+                        },
+                        set: { preset in
+                            session.rowHeight = preset.rawValue
+                        }
+                    )) {
+                        ForEach(RowSpacingPreset.allCases) { preset in
+                            Text(preset.displayName).tag(preset)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("行高 / 行间距")
+                            Spacer()
+                            Text("\(Int(session.rowHeight)) pt")
+                                .font(.subheadline.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $session.rowHeight, in: 24...72, step: 2)
+                    }
+                    .padding(.vertical, 2)
+                } header: {
+                    Text("表格行间距")
+                } footer: {
+                    Text("支持 24–72 pt 实时调节，切换时自动保持当前浏览行位置不变。")
+                }
+
                 if session.descriptor != nil {
                     Section("解析配置（当前文件）") {
                         Picker("字符编码", selection: $selectedEncoding) {
@@ -103,7 +135,7 @@ struct SettingsView: View {
                     Label("100% 本地处理，无网络上传、无统计追踪", systemImage: "hand.raised.shield.fill")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    LabeledContent("版本", value: "0.1.2 (MVP)")
+                    LabeledContent("版本", value: "0.1.3 (MVP)")
                 }
             }
             .navigationTitle("设置")

@@ -187,6 +187,7 @@ struct ContentView: View {
                         highlightedColumn: session.highlightedColumn,
                         searchHighlightText: session.searchQuery.mode == .literal ? session.searchQuery.text : "",
                         searchCaseSensitive: session.searchQuery.caseSensitive,
+                        rowHeight: CGFloat(session.rowHeight),
                         scrollToRow: session.pendingScrollToRow,
                         onScrolledToRow: {
                             session.pendingScrollToRow = nil
@@ -263,6 +264,22 @@ struct ContentView: View {
                                 session.appearanceMode == .dark ? "切换浅色模式" : "切换暗黑模式",
                                 systemImage: session.appearanceMode == .dark ? "sun.max" : "moon"
                             )
+                        }
+
+                        Menu {
+                            ForEach(RowSpacingPreset.allCases) { preset in
+                                Button {
+                                    session.rowHeight = preset.rawValue
+                                } label: {
+                                    if abs(session.rowHeight - preset.rawValue) < 1 {
+                                        Label("\(preset.displayName) (\(Int(preset.rawValue))pt)", systemImage: "checkmark")
+                                    } else {
+                                        Text("\(preset.displayName) (\(Int(preset.rawValue))pt)")
+                                    }
+                                }
+                            }
+                        } label: {
+                            Label("行间距 (\(Int(session.rowHeight))pt)", systemImage: "arrow.up.and.down.text.horizontal")
                         }
 
                         Button {

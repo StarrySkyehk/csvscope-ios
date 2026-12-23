@@ -21,6 +21,7 @@ struct VirtualizedGridView: UIViewRepresentable {
     var highlightedColumn: Int?
     var searchHighlightText: String
     var searchCaseSensitive: Bool
+    var rowHeight: CGFloat
     var scrollToRow: UInt64?
     var onScrolledToRow: () -> Void
     var onCellTap: (UInt64, Int) -> Void
@@ -45,7 +46,8 @@ struct VirtualizedGridView: UIViewRepresentable {
             highlightedRawRow: highlightedRawRow,
             highlightedColumn: highlightedColumn,
             searchHighlightText: searchHighlightText,
-            searchCaseSensitive: searchCaseSensitive
+            searchCaseSensitive: searchCaseSensitive,
+            rowHeight: rowHeight
         )
         if let target = scrollToRow {
             uiView.scrollToLogicalRow(target)
@@ -61,7 +63,7 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
     var onColumnHeaderTap: ((Int) -> Void)?
 
     private let headerHeight: CGFloat = 40
-    private let rowHeight: CGFloat = 34
+    private var rowHeight: CGFloat = 34
     private let rowGutterWidth: CGFloat = 68
     private let defaultColWidth: CGFloat = 148
     private let maxPhysicalScrollHeight: CGFloat = 8_000_000
@@ -201,8 +203,21 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
         highlightedRawRow: UInt64?,
         highlightedColumn: Int?,
         searchHighlightText: String,
-        searchCaseSensitive: Bool
+        searchCaseSensitive: Bool,
+        rowHeight: CGFloat
     ) {
+        let clampedHeight = max(24, min(72, rowHeight))
+        let heightChanged = abs(self.rowHeight - clampedHeight) > 0.25
+        var anchorRow: UInt64?
+        if heightChanged && self.totalRows > 0 {
+            let oldScale = scrollScale.isFinite && scrollScale > 0 ? scrollScale : 1.0
+            let oldLogicalY = max(0, scrollView.contentOffset.y) * oldScale
+            let rawAnchor = floor(oldLogicalY / max(1, self.rowHeight))
+            if rawAnchor.isFinite {
+                anchorRow = min(self.totalRows - 1, UInt64(max(0, rawAnchor)))
+            }
+        }
+
         let needsHeaderRebuild = self.headers != headers || self.activeSort != activeSort
         let dataChanged = self.lastRevision != revision
             || self.totalRows != totalRows
@@ -210,6 +225,7 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
             || self.highlightedColumn != highlightedColumn
             || self.searchHighlightText != searchHighlightText
             || self.searchCaseSensitive != searchCaseSensitive
+            || heightChanged
 
         self.engine = engine
         self.headers = headers
@@ -220,8 +236,15 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
         self.highlightedColumn = highlightedColumn
         self.searchHighlightText = searchHighlightText
         self.searchCaseSensitive = searchCaseSensitive
+        self.rowHeight = clampedHeight
 
         updateContentSize()
+        if let anchor = anchorRow, totalRows > 0 {
+            let newScale = scrollScale.isFinite && scrollScale > 0 ? scrollScale : 1.0
+            let targetY = (CGFloat(min(anchor, totalRows - 1)) * clampedHeight) / newScale
+            let maxOffset = max(0, scrollView.contentSize.height - scrollView.bounds.height)
+            scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: min(maxOffset, max(0, targetY))), animated: false)
+        }
         if needsHeaderRebuild {
             rebuildHeaders()
         }
@@ -402,7 +425,8 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
                 if forceReload || cell.lastText != text || cell.lastHighlight != searchHighlightText {
                     cell.lastText = text
                     cell.lastHighlight = searchHighlightText
-                    cell.setFormattedText(text, highlight: searchHighlightText, caseSensitive: searchCaseSensitive)
+                    let fontSize: CGFloat = rowHeight < 29 ? 12 : 13
+                    cell.setFormattedText(text, highlight: searchHighlightText, caseSensitive: searchCaseSensitive, fontSize: fontSize)
                 }
             }
         }
@@ -472,13 +496,14 @@ private final class GridCellButton: UIControl {
         textLabel.frame = bounds.insetBy(dx: 8, dy: 2)
     }
 
-    func setFormattedText(_ text: String, highlight: String, caseSensitive: Bool) {
+    func setFormattedText(_ text: String, highlight: String, caseSensitive: Bool, fontSize: CGFloat = 13) {
         let singleLine = text.replacingOccurrences(of: "\n", with: " ↵ ")
+        let font = UIFont.systemFont(ofSize: fontSize)
         if !highlight.isEmpty {
             let attr = NSMutableAttributedString(
                 string: singleLine,
                 attributes: [
-                    .font: UIFont.systemFont(ofSize: 13),
+                    .font: font,
                     .foregroundColor: UIColor.label
                 ]
             )
@@ -498,6 +523,7 @@ private final class GridCellButton: UIControl {
             textLabel.attributedText = attr
         } else {
             textLabel.attributedText = nil
+            textLabel.font = font
             textLabel.text = singleLine
         }
     }

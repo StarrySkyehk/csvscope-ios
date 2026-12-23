@@ -35,6 +35,24 @@ public enum AppAppearanceMode: String, CaseIterable, Identifiable, Codable, Send
     }
 }
 
+public enum RowSpacingPreset: Double, CaseIterable, Identifiable, Sendable {
+    case compact = 26
+    case standard = 34
+    case comfortable = 44
+    case spacious = 58
+
+    public var id: Double { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .compact: return "紧凑"
+        case .standard: return "标准"
+        case .comfortable: return "舒适"
+        case .spacious: return "宽松"
+        }
+    }
+}
+
 public struct RecentFileItem: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -75,12 +93,25 @@ public final class DocumentSession {
     public static let appGroupID = "group.com.starrysky.csvscope"
     private static let recentsKey = "csvscope.recentFiles.v1"
     private static let appearanceKey = "csvscope.appearanceMode.v1"
+    private static let rowHeightKey = "csvscope.rowHeight.v1"
 
-    // Appearance (Dark Mode toggle)
+    // Appearance (Dark Mode toggle & Row Spacing)
     public var appearanceMode: AppAppearanceMode = .system {
         didSet {
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceKey)
             CrashReporter.shared.recordEvent("Appearance changed to \(appearanceMode.rawValue)")
+        }
+    }
+
+    public var rowHeight: Double = RowSpacingPreset.standard.rawValue {
+        didSet {
+            let clamped = max(24, min(72, rowHeight))
+            if clamped != rowHeight {
+                rowHeight = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: Self.rowHeightKey)
+            gridRevision += 1
         }
     }
 
@@ -153,6 +184,10 @@ public final class DocumentSession {
         if let raw = UserDefaults.standard.string(forKey: Self.appearanceKey),
            let saved = AppAppearanceMode(rawValue: raw) {
             self.appearanceMode = saved
+        }
+        let savedRowHeight = UserDefaults.standard.double(forKey: Self.rowHeightKey)
+        if savedRowHeight >= 24 && savedRowHeight <= 72 {
+            self.rowHeight = savedRowHeight
         }
         loadRecents()
     }
