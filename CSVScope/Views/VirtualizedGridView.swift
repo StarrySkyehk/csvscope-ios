@@ -149,13 +149,33 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
         addSubview(cornerView)
 
         scrubberPill.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        scrubberPill.textColor = .white
+        scrubberPill.textColor = .systemBackground
         scrubberPill.backgroundColor = UIColor.label.withAlphaComponent(0.78)
         scrubberPill.textAlignment = .center
         scrubberPill.layer.cornerRadius = 12
         scrubberPill.layer.masksToBounds = true
         scrubberPill.alpha = 0
         addSubview(scrubberPill)
+
+        registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in
+            self.refreshDynamicColors()
+        }
+    }
+
+    private func refreshDynamicColors() {
+        let sep = UIColor.separator.cgColor
+        cornerView.layer.borderColor = sep
+        for btn in headerLabels.values {
+            btn.layer.borderColor = sep
+        }
+        for label in gutterLabels.values {
+            label.layer.borderColor = sep
+        }
+        for cell in cellPool.values {
+            cell.layer.borderColor = sep
+        }
+        scrubberPill.backgroundColor = UIColor.label.withAlphaComponent(0.78)
+        scrubberPill.textColor = .systemBackground
     }
 
     override func layoutSubviews() {
@@ -244,12 +264,16 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
             if let sort = activeSort, sort.columnIndex == col {
                 displayTitle += sort.ascending ? " ▲" : " ▼"
             }
-            btn.setTitle(displayTitle, for: .normal)
-            btn.setTitleColor(.label, for: .normal)
-            btn.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
-            btn.titleLabel?.lineBreakMode = .byTruncatingTail
-            btn.contentHorizontalAlignment = .left
-            btn.contentEdgeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 6)
+            var config = UIButton.Configuration.plain()
+            config.title = displayTitle
+            config.baseForegroundColor = .label
+            config.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 6)
+            config.titleLineBreakMode = .byTruncatingTail
+            var titleAttrs = AttributeContainer()
+            titleAttrs.uiKit.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+            config.attributedTitle = AttributedString(displayTitle, attributes: titleAttrs)
+            btn.configuration = config
+            btn.contentHorizontalAlignment = .leading
             btn.backgroundColor = .secondarySystemBackground
             btn.layer.borderColor = UIColor.separator.cgColor
             btn.layer.borderWidth = 0.5
@@ -262,7 +286,8 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
     }
 
     private func renderVisibleArea(forceReload: Bool = false) {
-        guard bounds.width > 0, bounds.height > 0 else { return }
+        guard bounds.width > 0, bounds.height > 0,
+              scrollView.bounds.width > 0, scrollView.bounds.height > 0 else { return }
 
         let offset = scrollView.contentOffset
         headerContentView.frame.origin.x = -offset.x
@@ -275,27 +300,35 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
             return
         }
 
-        // Convert physical scroll Y to logical row range
-        let logicalTopY = max(0, offset.y) * scrollScale
-        let visibleHeight = scrollView.bounds.height
-        let firstVisibleRow = UInt64(floor(logicalTopY / rowHeight))
+        // Convert physical scroll Y to logical row range (strictly guarded against bounce/underflow/NaN)
+        let scale = scrollScale.isFinite && scrollScale > 0 ? scrollScale : 1.0
+        let rawOffsetY = offset.y.isFinite ? offset.y : 0
+        let logicalTopY = rawOffsetY * scale
+        let clampedLogicalTopY = max(0, logicalTopY)
+        let visibleHeight = max(1, scrollView.bounds.height)
+
+        let maxRowIndex = totalRows - 1
+        let computedFirst = floor(clampedLogicalTopY / rowHeight)
+        let safeFirstDouble = computedFirst.isFinite ? max(0, min(Double(maxRowIndex), computedFirst)) : 0
+        let firstVisibleRow = UInt64(safeFirstDouble)
         let overscanRows: UInt64 = 3
         let startRow = firstVisibleRow > overscanRows ? firstVisibleRow - overscanRows : 0
-        let visibleRowSpan = UInt64(ceil(visibleHeight / rowHeight)) + overscanRows * 2 + 1
+        let visibleRowSpan = UInt64(max(1, ceil(visibleHeight / rowHeight))) + overscanRows * 2 + 1
         let endRow = min(totalRows, startRow + visibleRowSpan)
+        guard startRow < endRow else { return }
 
-        // Visible column range
-        let firstCol = max(0, Int(floor(max(0, offset.x) / defaultColWidth)) - 1)
-        let lastCol = min(headers.count - 1, Int(ceil((max(0, offset.x) + scrollView.bounds.width) / defaultColWidth)) + 1)
+        // Visible column range (strictly clamped so firstCol <= lastCol always holds)
+        let maxCol = headers.count - 1
+        let rawOffsetX = offset.x.isFinite ? max(0, offset.x) : 0
+        let firstCol = max(0, min(maxCol, Int(floor(rawOffsetX / defaultColWidth)) - 1))
+        let lastCol = max(firstCol, min(maxCol, Int(ceil((rawOffsetX + scrollView.bounds.width) / defaultColWidth)) + 1))
 
-        // Compute virtualized base Y inside contentHost so cell coordinates match current physical viewport
-        let anchorPhysicalY = CGFloat(startRow) * rowHeight / scrollScale
-
-        // Reconcile gutter labels
+        // Reconcile gutter labels using signed CGFloat math (prevents UInt64 underflow!)
         var activeGutterKeys = Set<UInt64>()
+        let separatorColor = UIColor.separator.cgColor
         for row in startRow..<endRow {
             activeGutterKeys.insert(row)
-            let localY = CGFloat(row - firstVisibleRow) * rowHeight - (logicalTopY - CGFloat(firstVisibleRow) * rowHeight)
+            let localY = CGFloat(row) * rowHeight - logicalTopY
             let label: UILabel
             if let existing = gutterLabels[row] {
                 label = existing
@@ -304,7 +337,7 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
                 label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
                 label.textColor = .secondaryLabel
                 label.textAlignment = .right
-                label.layer.borderColor = UIColor.separator.cgColor
+                label.layer.borderColor = separatorColor
                 label.layer.borderWidth = 0.25
                 gutterClipView.addSubview(label)
                 gutterLabels[row] = label
@@ -328,13 +361,12 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
             let rawRow = engine.rawRowIndex(forDisplayRow: row)
             let isRowHit = (rawRow == highlightedRawRow)
             let rowY: CGFloat
-            if scrollScale == 1.0 {
+            if scale == 1.0 {
                 rowY = CGFloat(row) * rowHeight
             } else {
-                let screenY = CGFloat(row - firstVisibleRow) * rowHeight - (logicalTopY - CGFloat(firstVisibleRow) * rowHeight)
-                rowY = offset.y + screenY
+                let screenY = CGFloat(row) * rowHeight - logicalTopY
+                rowY = rawOffsetY + screenY
             }
-            _ = anchorPhysicalY
 
             for col in firstCol...lastCol {
                 let key = "\(row):\(col)"
@@ -345,6 +377,7 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
                     cell = existing
                 } else {
                     cell = GridCellButton()
+                    cell.layer.borderColor = separatorColor
                     cell.addTarget(self, action: #selector(handleCellTap(_:)), for: .touchUpInside)
                     contentHost.addSubview(cell)
                     cellPool[key] = cell
@@ -382,8 +415,10 @@ final class CSVGridContainerView: UIView, UIScrollViewDelegate {
 
     private func showScrubberIndicator() {
         guard totalRows > 0 else { return }
-        let logicalY = max(0, scrollView.contentOffset.y) * scrollScale
-        let currentRow = min(totalRows, UInt64(floor(logicalY / rowHeight)) + 1)
+        let scale = scrollScale.isFinite && scrollScale > 0 ? scrollScale : 1.0
+        let logicalY = max(0, scrollView.contentOffset.y) * scale
+        let computed = logicalY.isFinite ? max(0, floor(logicalY / rowHeight)) : 0
+        let currentRow = min(totalRows, UInt64(min(Double(totalRows - 1), computed)) + 1)
         scrubberPill.text = "  \(currentRow.formatted()) / \(totalRows.formatted())  "
         scrubberPill.sizeToFit()
         let pillW = max(92, scrubberPill.bounds.width + 8)

@@ -3,6 +3,38 @@ import SwiftUI
 import Observation
 import CSVScopeCore
 
+public enum AppAppearanceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case system
+    case light
+    case dark
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .system: return "跟随系统"
+        case .light: return "浅色"
+        case .dark: return "深色"
+        }
+    }
+
+    public var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max.fill"
+        case .dark: return "moon.fill"
+        }
+    }
+}
+
 public struct RecentFileItem: Codable, Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -42,6 +74,15 @@ private final class CancelFlag: @unchecked Sendable {
 public final class DocumentSession {
     public static let appGroupID = "group.com.starrysky.csvscope"
     private static let recentsKey = "csvscope.recentFiles.v1"
+    private static let appearanceKey = "csvscope.appearanceMode.v1"
+
+    // Appearance (Dark Mode toggle)
+    public var appearanceMode: AppAppearanceMode = .system {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: Self.appearanceKey)
+            CrashReporter.shared.recordEvent("Appearance changed to \(appearanceMode.rawValue)")
+        }
+    }
 
     // Document state
     public private(set) var engine: CSVSessionEngine?
@@ -84,6 +125,7 @@ public final class DocumentSession {
     public var isShowingStatsInspector = false
     public var isShowingJumpSheet = false
     public var isShowingSettings = false
+    public var isShowingCrashLogs = false
     public var isShowingExportSheet = false
     public var exportedFileURL: URL?
     public var selectedCell: SelectedCell?
@@ -108,13 +150,27 @@ public final class DocumentSession {
     private var statsCancel: CancelFlag?
 
     public init() {
+        if let raw = UserDefaults.standard.string(forKey: Self.appearanceKey),
+           let saved = AppAppearanceMode(rawValue: raw) {
+            self.appearanceMode = saved
+        }
         loadRecents()
+    }
+
+    public func toggleDarkMode() {
+        switch appearanceMode {
+        case .system, .light:
+            appearanceMode = .dark
+        case .dark:
+            appearanceMode = .light
+        }
     }
 
     // MARK: - File Open & Lifecycle
 
     public func openFile(url: URL, encodingOverride: DetectedEncoding? = nil, delimiterOverride: CSVDelimiter? = nil, hasHeader: Bool? = nil) {
         let shouldStop = url.startAccessingSecurityScopedResource()
+        CrashReporter.shared.recordEvent("Opening file: \(url.lastPathComponent) (securityScoped=\(shouldStop))")
         closeCurrentDocument()
 
         if shouldStop {
@@ -123,12 +179,25 @@ public final class DocumentSession {
 
         let useHeader = hasHeader ?? true
         do {
-            let newEngine = try CSVSessionEngine(
-                url: url,
-                encodingOverride: encodingOverride,
-                delimiterOverride: delimiterOverride,
-                hasHeader: useHeader
-            )
+            let newEngine: CSVSessionEngine
+            do {
+                newEngine = try CSVSessionEngine(
+                    url: url,
+                    encodingOverride: encodingOverride,
+                    delimiterOverride: delimiterOverride,
+                    hasHeader: useHeader
+                )
+            } catch {
+                // Fallback for third-party File Providers (WeChat/QQ/OneDrive/iCloud) that block direct POSIX open()
+                CrashReporter.shared.recordError("DirectOpenFallback", error: error)
+                let localCopy = try Self.streamCopyViaCoordinator(from: url)
+                newEngine = try CSVSessionEngine(
+                    url: localCopy,
+                    encodingOverride: encodingOverride,
+                    delimiterOverride: delimiterOverride,
+                    hasHeader: useHeader
+                )
+            }
             self.engine = newEngine
             self.descriptor = newEngine.descriptor
             self.visibleRowCount = newEngine.visibleRowCount
@@ -139,6 +208,7 @@ public final class DocumentSession {
             self.errorMessage = nil
             self.gridRevision += 1
             saveRecent(url: url, descriptor: newEngine.descriptor)
+            CrashReporter.shared.recordEvent("Opened \(newEngine.descriptor.displayName): \(newEngine.descriptor.fileSize) bytes, enc=\(newEngine.descriptor.encoding.rawValue), delim=\(newEngine.descriptor.delimiter.shortName), previewRows=\(newEngine.visibleRowCount)")
 
             if newEngine.descriptor.isIndexComplete {
                 self.isIndexing = false
@@ -148,12 +218,51 @@ public final class DocumentSession {
                 startBackgroundIndexing(engine: newEngine)
             }
         } catch {
+            CrashReporter.shared.recordError("openFile", error: error)
             if shouldStop {
                 url.stopAccessingSecurityScopedResource()
                 activeSecurityURL = nil
             }
             self.errorMessage = error.localizedDescription
         }
+    }
+
+    private static func streamCopyViaCoordinator(from sourceURL: URL) throws -> URL {
+        var coordinatorError: NSError?
+        var resultURL: URL?
+        var copyError: Error?
+
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(readingItemAt: sourceURL, options: [], error: &coordinatorError) { coordinatedURL in
+            do {
+                let inbox = FileManager.default.temporaryDirectory.appendingPathComponent("PickedInbox", isDirectory: true)
+                try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+                let dest = inbox.appendingPathComponent(coordinatedURL.lastPathComponent)
+                if FileManager.default.fileExists(atPath: dest.path) {
+                    try? FileManager.default.removeItem(at: dest)
+                }
+                let reader = try FileHandle(forReadingFrom: coordinatedURL)
+                defer { try? reader.close() }
+                FileManager.default.createFile(atPath: dest.path, contents: nil)
+                let writer = try FileHandle(forWritingTo: dest)
+                defer { try? writer.close() }
+
+                let chunkSize = 64 * 1024
+                while let data = try reader.read(upToCount: chunkSize), !data.isEmpty {
+                    try writer.write(contentsOf: data)
+                }
+                resultURL = dest
+            } catch {
+                copyError = error
+            }
+        }
+
+        if let coordinatorError { throw coordinatorError }
+        if let copyError { throw copyError }
+        guard let resultURL else {
+            throw CSVScopeError.cannotOpenFile(sourceURL.lastPathComponent)
+        }
+        return resultURL
     }
 
     public func openRecent(_ item: RecentFileItem) {
@@ -250,6 +359,7 @@ public final class DocumentSession {
             }
             try? lines.joined(separator: "\n").data(using: .utf8)?.write(to: demoURL, options: .atomic)
         }
+        CrashReporter.shared.recordEvent("Opening demo dataset: \(demoURL.lastPathComponent)")
         openFile(url: demoURL)
     }
 
@@ -394,7 +504,7 @@ public final class DocumentSession {
 
     public func previousMatch() {
         guard let store = engine?.searchHits, store.count > 0 else { return }
-        let prev = (currentMatchIndex - 1 + store.count) % store.count
+        let prev = currentMatchIndex <= 0 ? store.count - 1 : currentMatchIndex - 1
         currentMatchIndex = prev
         if let hit = store.hit(at: prev) {
             jumpToRawHit(hit)

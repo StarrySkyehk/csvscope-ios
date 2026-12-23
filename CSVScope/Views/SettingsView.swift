@@ -9,10 +9,24 @@ struct SettingsView: View {
     @State private var selectedDelimiter: CSVDelimiter = .comma
     @State private var hasHeader = true
     @State private var cacheSizeText = ""
+    @State private var crashLogCount = 0
+    @State private var exportURL: URL?
+    @State private var showExportSheet = false
+    @State private var showCrashLogs = false
+    @State private var exportError: String?
 
     var body: some View {
         NavigationStack {
             Form {
+                Section("外观与暗黑模式") {
+                    Picker("显示主题", selection: $session.appearanceMode) {
+                        ForEach(AppAppearanceMode.allCases) { mode in
+                            Text(mode.displayName).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
                 if session.descriptor != nil {
                     Section("解析配置（当前文件）") {
                         Picker("字符编码", selection: $selectedEncoding) {
@@ -49,6 +63,31 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    LabeledContent("已记录崩溃文件", value: "\(crashLogCount)")
+
+                    Button {
+                        showCrashLogs = true
+                    } label: {
+                        Label("查看崩溃原因与会话日志", systemImage: "doc.text.magnifyingglass")
+                    }
+
+                    Button {
+                        do {
+                            exportURL = try CrashReporter.shared.exportCombinedReport()
+                            showExportSheet = true
+                        } catch {
+                            exportError = error.localizedDescription
+                        }
+                    } label: {
+                        Label("导出崩溃报告文件 (.txt)", systemImage: "square.and.arrow.up")
+                    }
+                } header: {
+                    Text("诊断与崩溃报告")
+                } footer: {
+                    Text("自动捕获未处理异常、致命信号与会话操作记录，全部仅保存在本机，可一键导出文件用于排查。")
+                }
+
+                Section {
                     LabeledContent("索引缓存占用", value: cacheSizeText)
                     Button("清理全部索引缓存", role: .destructive) {
                         CacheManager.clearAllCaches()
@@ -64,7 +103,7 @@ struct SettingsView: View {
                     Label("100% 本地处理，无网络上传、无统计追踪", systemImage: "hand.raised.shield.fill")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    LabeledContent("版本", value: "0.1.0 (MVP)")
+                    LabeledContent("版本", value: "0.1.1 (MVP)")
                 }
             }
             .navigationTitle("设置")
@@ -81,6 +120,20 @@ struct SettingsView: View {
                     hasHeader = desc.hasHeader
                 }
                 cacheSizeText = CacheManager.formattedCacheSize()
+                crashLogCount = CrashReporter.shared.crashReportCount
+            }
+            .sheet(isPresented: $showCrashLogs) {
+                CrashLogsView()
+            }
+            .sheet(isPresented: $showExportSheet) {
+                if let url = exportURL {
+                    ShareSheetView(activityItems: [url])
+                }
+            }
+            .alert("导出失败", isPresented: Binding(get: { exportError != nil }, set: { if !$0 { exportError = nil } })) {
+                Button("确定", role: .cancel) {}
+            } message: {
+                Text(exportError ?? "")
             }
         }
     }

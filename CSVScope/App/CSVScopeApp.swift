@@ -2,14 +2,31 @@ import SwiftUI
 
 @main
 struct CSVScopeApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var session = DocumentSession()
+
+    init() {
+        CrashReporter.shared.install()
+    }
 
     var body: some Scene {
         WindowGroup {
             ContentView(session: session)
+                .preferredColorScheme(session.appearanceMode.colorScheme)
                 .onOpenURL { url in
+                    CrashReporter.shared.recordEvent("onOpenURL: \(url.lastPathComponent)")
                     session.handleIncomingURL(url)
                 }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                CrashReporter.shared.markActive()
+            case .background:
+                CrashReporter.shared.markCleanBackgroundOrExit()
+            default:
+                break
+            }
         }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -69,6 +86,11 @@ struct CSVScopeApp: App {
                 .disabled(session.descriptor == nil)
 
                 Divider()
+
+                Button(session.appearanceMode == .dark ? "切换浅色模式" : "切换暗黑模式") {
+                    session.toggleDarkMode()
+                }
+                .keyboardShortcut("d", modifiers: [.command, .shift])
 
                 Button(session.isEditModeEnabled ? "退出高级编辑模式" : "进入高级编辑模式") {
                     session.isEditModeEnabled.toggle()

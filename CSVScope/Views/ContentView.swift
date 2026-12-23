@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import CSVScopeCore
 
 struct ContentView: View {
@@ -7,13 +6,6 @@ struct ContentView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var columnActionIndex: Int?
     @State private var showColumnActionDialog = false
-
-    private let supportedTypes: [UTType] = [
-        .commaSeparatedText,
-        .tabSeparatedText,
-        .plainText,
-        .text
-    ]
 
     var body: some View {
         Group {
@@ -32,19 +24,19 @@ struct ContentView: View {
                 }
             }
         }
-        .fileImporter(
-            isPresented: $session.isShowingFileImporter,
-            allowedContentTypes: supportedTypes,
-            allowsMultipleSelection: false
-        ) { result in
-            switch result {
-            case .success(let urls):
-                if let url = urls.first {
-                    session.openFile(url: url)
+        .sheet(isPresented: $session.isShowingFileImporter) {
+            DocumentPickerView(
+                onPick: { url in
+                    session.isShowingFileImporter = false
+                    DispatchQueue.main.async {
+                        session.openFile(url: url)
+                    }
+                },
+                onCancel: {
+                    session.isShowingFileImporter = false
                 }
-            case .failure(let error):
-                session.errorMessage = error.localizedDescription
-            }
+            )
+            .ignoresSafeArea()
         }
         .sheet(isPresented: $session.isShowingFilterSheet) {
             FilterSheetView(session: session)
@@ -54,6 +46,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $session.isShowingSettings) {
             SettingsView(session: session)
+        }
+        .sheet(isPresented: $session.isShowingCrashLogs) {
+            CrashLogsView()
         }
         .sheet(item: $session.selectedCell) { cell in
             CellDetailView(cell: cell, session: session)
@@ -171,7 +166,13 @@ struct ContentView: View {
                 Button {
                     session.isShowingSettings = true
                 } label: {
-                    Label("设置与缓存", systemImage: "gearshape")
+                    Label("设置与暗黑模式", systemImage: "gearshape")
+                }
+
+                Button {
+                    session.isShowingCrashLogs = true
+                } label: {
+                    Label("崩溃日志与导出", systemImage: "ant.fill")
                 }
             }
         }
@@ -270,6 +271,15 @@ struct ContentView: View {
                         }
 
                         Button {
+                            session.toggleDarkMode()
+                        } label: {
+                            Label(
+                                session.appearanceMode == .dark ? "切换浅色模式" : "切换暗黑模式",
+                                systemImage: session.appearanceMode == .dark ? "sun.max" : "moon"
+                            )
+                        }
+
+                        Button {
                             session.isEditModeEnabled.toggle()
                         } label: {
                             Label(
@@ -300,6 +310,12 @@ struct ContentView: View {
                             session.exportCurrentCSV()
                         } label: {
                             Label("导出 CSV…", systemImage: "square.and.arrow.up")
+                        }
+
+                        Button {
+                            session.isShowingCrashLogs = true
+                        } label: {
+                            Label("导出崩溃与诊断日志…", systemImage: "ant")
                         }
 
                         Button {
@@ -370,14 +386,4 @@ struct ContentView: View {
             Divider()
         }
     }
-}
-
-private struct ShareSheetView: UIViewControllerRepresentable {
-    let activityItems: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
