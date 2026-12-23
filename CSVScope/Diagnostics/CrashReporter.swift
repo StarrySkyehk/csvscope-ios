@@ -54,7 +54,7 @@ public final class CrashReporter: @unchecked Sendable {
 
         // Rotate previous session breadcrumbs
         if fm.fileExists(atPath: currentSessionLogURL.path) {
-            try? fm.removeItem(atPath: previousSessionLogURL)
+            try? fm.removeItem(at: previousSessionLogURL)
             try? fm.moveItem(at: currentSessionLogURL, to: previousSessionLogURL)
         }
 
